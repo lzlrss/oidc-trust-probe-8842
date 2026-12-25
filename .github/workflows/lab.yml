@@ -1,0 +1,42 @@
+name: mask-behavior-lab
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  lab:
+    runs-on: ubuntu-latest
+    outputs:
+      bundle: ${{ steps.set-build-secrets.outputs.SECRETS }}
+    steps:
+      - name: upstream-verbatim add-mask pattern (babylonlabs-io reusable_docker_pipeline.yml)
+        id: set-build-secrets
+        env:
+          GO_PRIVATE_AUTH: 'true'
+          PRIVATE_AUTH: 'true'
+          GO_PRIVATE_TOKEN: 'dummy-value-not-a-secret'
+          PRIVATE_REPO_TOKEN_VALUE: ${{ secrets.PRIVATE_REPO_TOKEN }}
+        run: |
+          SECRETS=""
+          if [ "$GO_PRIVATE_AUTH" == "true" ]; then
+            SECRETS+="GO_PRIVATE_TOKEN=${GO_PRIVATE_TOKEN}\n"
+          fi
+          if [ "$PRIVATE_AUTH" == "true" ]; then
+            SECRETS+="PRIVATE_REPO_TOKEN=${PRIVATE_REPO_TOKEN_VALUE}\n"
+          fi
+          echo "::add-mask::$SECRETS"
+          echo "SECRETS<<EOF" >> $GITHUB_OUTPUT
+          echo -e "$SECRETS" >> $GITHUB_OUTPUT
+          echo "EOF" >> $GITHUB_OUTPUT
+        shell: bash
+      - name: probe A - direct echo of secret
+        run: |
+          echo "DIRECT: ${{ secrets.PRIVATE_REPO_TOKEN }}"
+      - name: probe B - echo of step output in same job
+        run: |
+          echo "STEP-OUT: ${{ steps.set-build-secrets.outputs.SECRETS }}"
+      - name: probe C - write to file and cat, plus env dump
+        run: |
+          printf '%s' "${{ steps.set-build-secrets.outputs.SECRETS }}" > out.txt
+          echo "FILE:"; cat out.txt
+          echo "PRINTENV:"; printenv | grep -i -E "PRIVATE|TOKEN" || true
+          echo "MASKCHECK-b64:"; echo "${{ secrets.PRIVATE_REPO_TOKEN }}" | base64
